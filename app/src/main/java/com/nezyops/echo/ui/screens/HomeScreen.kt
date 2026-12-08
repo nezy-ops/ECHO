@@ -1,4 +1,5 @@
 package com.nezyops.echo.ui.screens
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -9,7 +10,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -17,34 +23,285 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.nezyops.echo.core.AiMessage
+import com.nezyops.echo.core.ChatMessage
+import com.nezyops.echo.core.Conversation
+import com.nezyops.echo.core.ConversationStore
+import com.nezyops.echo.core.MemoryStore
+import com.nezyops.echo.core.ProviderSettings
 import com.nezyops.echo.ui.EchoColors
-@Composable fun HomeScreen(reduced:Boolean,onOpenSettings:()->Unit,onOpenExplore:()->Unit,onOpenTasks:()->Unit,onOpenMemory:()->Unit){
- var coreState by remember{mutableStateOf(CoreState.Idle)}
- var text by remember{mutableStateOf("")}
- var voiceMode by remember{mutableStateOf(false)}
- var note by remember{mutableStateOf<String?>(null)}
- val stateLabel=when(coreState){CoreState.Idle->"Idle";CoreState.Listening->"Listening";CoreState.Thinking->"Thinking";CoreState.Speaking->"Speaking"}
- Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-  Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween,modifier=Modifier.fillMaxWidth()){
-   Column{Text("ECHO",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.onBackground);Text("Personal AI assistant - Stage 1",style=MaterialTheme.typography.labelMedium,color=EchoColors.Muted)}
-   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.clip(CircleShape).background(androidx.compose.ui.graphics.Color(0xFF1E2A36)).border(1.dp,EchoColors.Border,CircleShape).padding(horizontal=10.dp,vertical=6.dp)){Box(Modifier.size(8.dp).clip(CircleShape).background(EchoColors.Cyan));Text(stateLabel,style=MaterialTheme.typography.labelMedium)}
-    IconButton(onClick=onOpenSettings){Icon(Icons.Filled.Settings,"Settings",tint=MaterialTheme.colorScheme.onBackground)}
-   }
-  }
-  Card(colors=CardDefaults.cardColors(containerColor=EchoColors.Glass),shape=RoundedCornerShape(22.dp),modifier=Modifier.border(1.dp,EchoColors.Border,RoundedCornerShape(22.dp))){Column(Modifier.fillMaxWidth().padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
-   EchoCore(state=coreState,reduced=reduced)
-   Text("Good evening, Nezy. I am ECHO - ready when you are.",style=MaterialTheme.typography.titleMedium)
-   Text("Stage 1 shows the real shell - Voice, AI and automation arrive in later stages.",style=MaterialTheme.typography.bodyMedium,color=EchoColors.Muted)
-   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){CoreState.entries.forEach{s->FilterChip(selected=coreState==s,onClick={coreState=s},label={Text(s.name)})}}
-  }}
-  OutlinedTextField(value=text,onValueChange={text=it},placeholder={Text("Ask ECHO... (Stage 2 connects AI)")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={note="AI arrives in Stage 2 - this Stage 1 build is UI only.";text=""}),trailingIcon={IconButton(onClick={if(text.isNotBlank()){note="AI arrives in Stage 2 - this Stage 1 build is UI only.";text=""}}){Icon(Icons.Filled.Send,"Send")}})
-  Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){Button(onClick={note="Voice arrives in Stage 3. Microphone requires permission + the Voice engine (not in Stage 1)."},modifier=Modifier.weight(1f)){Icon(Icons.Filled.Mic,"Mic");Spacer(Modifier.size(8.dp));Text("Voice (Stage 3)")};Row(verticalAlignment=Alignment.CenterVertically){Text("Voice mode");Spacer(Modifier.size(8.dp));Switch(checked=voiceMode,onCheckedChange={if(it)note="Voice mode arrives in Stage 3." else voiceMode=false})}}
-  Text("Quick actions",style=MaterialTheme.typography.titleMedium)
-  val actions=listOf("Research" to onOpenExplore,"Manage tasks" to onOpenTasks,"Open apps" to onOpenExplore,"Create reminder" to onOpenTasks,"Analyze image" to onOpenExplore)
-  actions.chunked(2).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(10.dp),modifier=Modifier.fillMaxWidth()){row.forEach{(label,action)->Card(onClick=action,colors=CardDefaults.cardColors(containerColor=EchoColors.Glass),shape=RoundedCornerShape(18.dp),modifier=Modifier.weight(1f).border(1.dp,EchoColors.Border,RoundedCornerShape(18.dp))){Box(Modifier.fillMaxWidth().padding(14.dp)){Text(label,style=MaterialTheme.typography.bodyMedium)}}};if(row.size==1)Spacer(Modifier.weight(1f))}}
-  if(note!=null)Text(note!!,color=EchoColors.IceDim,modifier=Modifier.fillMaxWidth().padding(8.dp))
- }
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@Composable
+fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -> Unit, onOpenTasks: () -> Unit, onOpenMemory: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var conversations by remember { mutableStateOf(ConversationStore(ctx).load()) }
+    var currentId by remember { mutableStateOf(conversations.firstOrNull()?.id) }
+    var text by remember { mutableStateOf("") }
+    var thinking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<Conversation?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var voiceMode by remember { mutableStateOf(false) }
+    var coreState by remember { mutableStateOf(CoreState.Idle) }
+
+    val store = remember { ConversationStore(ctx) }
+    fun persist(list: List<Conversation>) {
+        conversations = list
+        store.save(list)
+    }
+    fun persistCurrent() { persist(conversations) }
+
+    val current = conversations.find { it.id == currentId }
+    val messages = current?.messages ?: emptyList()
+    val stateLabel = when {
+        thinking -> "Thinking"
+        coreState == CoreState.Speaking -> "Speaking"
+        coreState == CoreState.Listening -> "Listening"
+        else -> "Idle"
+    }
+    val providerReady = ProviderSettings.provider(ctx) != null
+
+    fun runAi(convId: String, history: List<ChatMessage>) {
+        val prov = ProviderSettings.provider(ctx) ?: run {
+            error = "Add an AI provider key in Settings to enable live replies."
+            thinking = false
+            return
+        }
+        thinking = true
+        error = null
+        note = null
+        coreState = CoreState.Thinking
+        job = scope.launch {
+            val ctxMsgs = history.takeLast(10).map { AiMessage(it.role, it.text) }
+            val system = AiMessage("system", "You are ECHO, a calm helpful personal assistant for Nezy on his Redmi A3. Keep replies concise and conversational. Never claim you did something you did not do.")
+            val result = prov.chat(listOf(system) + ctxMsgs)
+            thinking = false
+            result.fold(
+                onSuccess = { reply ->
+                    val conv = conversations.find { it.id == convId } ?: return@launch
+                    val updated = conv.copy(messages = conv.messages + ChatMessage(UUID.randomUUID().toString(), "assistant", reply))
+                    persist(listOf(updated) + conversations.filter { it.id != convId })
+                    coreState = CoreState.Speaking
+                    scope.launch {
+                        delay(1400)
+                        coreState = CoreState.Idle
+                    }
+                },
+                onFailure = { e ->
+                    error = e.message ?: "AI request failed."
+                    coreState = CoreState.Idle
+                }
+            )
+        }
+    }
+
+    fun send() {
+        val msg = text.trim()
+        if (msg.isBlank() || thinking) return
+        val prov = ProviderSettings.provider(ctx)
+        if (prov == null) {
+            error = "Add an AI provider key in Settings to enable live replies."
+            return
+        }
+        // Memory shortcut: "remember I like X" -> explicit save, no silent auto-save
+        if (msg.startsWith("remember ", ignoreCase = true)) {
+            val rest = msg.removePrefix("remember ").removePrefix("Remember ").trim()
+            val memResult = MemoryStore(ctx).add(rest, "facts")
+            note = memResult.fold(onSuccess = { "Saved to memory." }, onFailure = { it.message })
+            text = ""
+            return
+        }
+        text = ""
+        val userMsg = ChatMessage(UUID.randomUUID().toString(), "user", msg)
+        val convId = currentId ?: run {
+            val newConv = Conversation(UUID.randomUUID().toString(), msg.take(28), System.currentTimeMillis(), emptyList())
+            persist(listOf(newConv) + conversations)
+            currentId = newConv.id
+            newConv.id
+        }
+        val conv = conversations.find { it.id == convId }!!
+        val updatedConv = conv.copy(messages = conv.messages + userMsg)
+        persist(listOf(updatedConv) + conversations.filter { it.id != convId })
+        runAi(convId, updatedConv.messages)
+    }
+
+    fun regenerate() {
+        if (thinking) return
+        val conv = conversations.find { it.id == currentId } ?: return
+        val msgs = conv.messages.toMutableList()
+        if (msgs.lastOrNull()?.role == "assistant") msgs.removeAt(msgs.lastIndex)
+        val lastUser = msgs.lastOrNull { it.role == "user" } ?: return
+        persist(listOf(conv.copy(messages = msgs)) + conversations.filter { it.id != conv.id })
+        runAi(conv.id, msgs)
+    }
+
+    fun newConversation() {
+        if (thinking) return
+        val c = Conversation(UUID.randomUUID().toString(), "New chat", System.currentTimeMillis(), emptyList())
+        persist(listOf(c) + conversations)
+        currentId = c.id
+        error = null
+        note = null
+        showHistory = false
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Column {
+                Text("ECHO", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
+                Text("Personal AI assistant - Stage 2", style = MaterialTheme.typography.labelMedium, color = EchoColors.Muted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clip(CircleShape).background(Color(0xFF1E2A36)).border(1.dp, EchoColors.Border, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(EchoColors.Cyan))
+                    Text(stateLabel, style = MaterialTheme.typography.labelMedium)
+                }
+                IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground) }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = EchoColors.Glass), shape = RoundedCornerShape(22.dp), modifier = Modifier.border(1.dp, EchoColors.Border, RoundedCornerShape(22.dp))) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                EchoCore(state = if (thinking) CoreState.Thinking else coreState, reduced = reduced)
+                Text(if (thinking) "Thinking..." else "Good evening, Nezy. I am ECHO - ready when you are.", style = MaterialTheme.typography.titleMedium)
+                Text("Stage 2: live AI, memory and research. Voice arrives in Stage 3.", style = MaterialTheme.typography.bodyMedium, color = EchoColors.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CoreState.entries.forEach { s -> FilterChip(selected = coreState == s, onClick = { coreState = s }, label = { Text(s.name) }) }
+                }
+            }
+        }
+
+        if (!providerReady) {
+            Card(colors = CardDefaults.cardColors(containerColor = EchoColors.Glass), shape = RoundedCornerShape(18.dp), modifier = Modifier.border(1.dp, EchoColors.Border, RoundedCornerShape(18.dp))) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Live replies are off", style = MaterialTheme.typography.titleMedium)
+                    Text("Add an AI provider key in Settings to enable live replies.", color = EchoColors.Muted)
+                    Button(onClick = onOpenSettings) { Text("Open Settings") }
+                }
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = { showHistory = !showHistory }) { Icon(Icons.Filled.History, "History") }
+            Text("Conversation", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = { newConversation() }) { Icon(Icons.Filled.Add, "New"); Spacer(Modifier.size(4.dp)); Text("New chat") }
+        }
+
+        if (showHistory) {
+            Card(colors = CardDefaults.cardColors(containerColor = EchoColors.Glass), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().border(1.dp, EchoColors.Border, RoundedCornerShape(18.dp))) {
+                Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (conversations.isEmpty()) Text("No conversations yet - send a message to start one.", modifier = Modifier.padding(8.dp), color = EchoColors.Muted)
+                    conversations.forEach { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { currentId = c.id; showHistory = false }, modifier = Modifier.weight(1f)) {
+                                Text((if (c.id == currentId) "> " else "") + c.title, maxLines = 1)
+                            }
+                            TextButton(onClick = { renameTarget = c; renameText = c.title }) { Text("Rename") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (messages.isEmpty()) {
+            Text("No messages yet. Try starting with \"remember I like ...\" to save a memory, or ask ECHO a question once a provider key is set.", color = EchoColors.Muted)
+        }
+        messages.forEach { m ->
+            val isUser = m.role == "user"
+            Card(
+                colors = CardDefaults.cardColors(containerColor = if (isUser) Color(0xFF1E2A36) else EchoColors.Glass),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().border(1.dp, EchoColors.Border, RoundedCornerShape(16.dp))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (isUser) "Nezy" else "ECHO", style = MaterialTheme.typography.labelMedium, color = EchoColors.Cyan)
+                    Text(m.text)
+                    if (!isUser) {
+                        TextButton(onClick = {
+                            val memResult = MemoryStore(ctx).add(m.text, "custom")
+                            note = memResult.fold(onSuccess = { "Saved this reply to memory." }, onFailure = { it.message })
+                        }) { Icon(Icons.Filled.Save, "Save"); Spacer(Modifier.size(4.dp)); Text("Save to memory") }
+                    }
+                }
+            }
+        }
+
+        if (thinking) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), color = EchoColors.Cyan)
+                Text("Thinking...", color = EchoColors.Muted)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { job?.cancel(); thinking = false; coreState = CoreState.Idle }) { Icon(Icons.Filled.Close, "Stop"); Spacer(Modifier.size(4.dp)); Text("Stop") }
+            }
+        }
+        if (!thinking && messages.any { it.role == "assistant" }) {
+            TextButton(onClick = { regenerate() }) { Icon(Icons.Filled.Refresh, "Regenerate"); Spacer(Modifier.size(4.dp)); Text("Regenerate last reply") }
+        }
+        if (error != null) Text(error!!, color = Color(0xFFFF9D9D))
+        if (note != null) Text(note!!, color = EchoColors.IceDim)
+
+        OutlinedTextField(
+            value = text, onValueChange = { text = it },
+            placeholder = { Text("Ask ECHO...") },
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { send() }),
+            trailingIcon = {
+                IconButton(onClick = { send() }) { Icon(Icons.Filled.Send, "Send") }
+            }
+        )
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { note = "Voice arrives in Stage 3. Microphone requires permission + the Voice engine (not in Stage 2)." }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Mic, "Mic"); Spacer(Modifier.size(8.dp)); Text("Voice (Stage 3)")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Voice mode"); Spacer(Modifier.size(8.dp))
+                Switch(checked = voiceMode, onCheckedChange = { if (it) note = "Voice mode arrives in Stage 3." else voiceMode = false })
+            }
+        }
+
+        Text("Quick actions", style = MaterialTheme.typography.titleMedium)
+        val actions = listOf("Research" to onOpenExplore, "Manage tasks" to onOpenTasks, "Open apps" to onOpenExplore, "Create reminder" to onOpenTasks, "Analyze image" to onOpenExplore)
+        actions.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                row.forEach { (label, action) ->
+                    Card(onClick = action, colors = CardDefaults.cardColors(containerColor = EchoColors.Glass), shape = RoundedCornerShape(18.dp), modifier = Modifier.weight(1f).border(1.dp, EchoColors.Border, RoundedCornerShape(18.dp))) {
+                        Box(Modifier.fillMaxWidth().padding(14.dp)) { Text(label, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        Text("Tip: start a message with \"remember I like...\" to save that to memory (you approve every save, nothing is stored silently).", style = MaterialTheme.typography.bodySmall, color = EchoColors.Muted)
+    }
+
+    if (renameTarget != null) {
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename conversation") },
+            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, label = { Text("Title") }) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = renameTarget!!
+                    val title = renameText.trim().ifBlank { t.title }
+                    persist(conversations.map { if (it.id == t.id) it.copy(title = title) else it })
+                    renameTarget = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
 }

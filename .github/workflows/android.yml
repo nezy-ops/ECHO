@@ -1,4 +1,4 @@
-name: Android Stage 1
+name: Android Stage 2
 on: { push: { branches: [main] }, workflow_dispatch: {} }
 jobs:
  build:
@@ -10,4 +10,4 @@ jobs:
    - run: chmod +x ./gradlew
    - run: ./gradlew assembleDebug --no-daemon -x test
    - uses: actions/upload-artifact@v4
-     with: { name: ECHO-stage1-debug-apk, path: app/build/outputs/apk/debug/app-debug.apk, retention-days: 30 }
+     with: { name: ECHO-stage2-debug-apk, path: app/build/outputs/apk/debug/app-debug.apk, retention-days: 30 }
