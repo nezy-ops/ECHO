@@ -71,7 +71,7 @@ object ProviderSettings {
         val masterKey = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         return EncryptedSharedPreferences.create(
             ctx, KEYS, masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_GCM,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }
