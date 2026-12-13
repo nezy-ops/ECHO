@@ -1,6 +1,6 @@
 plugins{alias(libs.plugins.android.app);alias(libs.plugins.kotlin.android);alias(libs.plugins.kotlin.compose)}
 android{namespace="com.nezyops.echo";compileSdk=36
- defaultConfig{applicationId="com.nezyops.echo";minSdk=26;targetSdk=36;versionCode=2;versionName="0.2.0-stage2"}
+ defaultConfig{applicationId="com.nezyops.echo";minSdk=26;targetSdk=36;versionCode=3;versionName="0.3.0-stage3"}
  buildTypes{release{isMinifyEnabled=false;proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"),"proguard-rules.pro")};debug{applicationIdSuffix=".debug"}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
  kotlinOptions{jvmTarget="17"}

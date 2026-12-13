@@ -1,5 +1,11 @@
 package com.nezyops.echo.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.speech.SpeechRecognizer
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -33,7 +39,15 @@ import com.nezyops.echo.core.Conversation
 import com.nezyops.echo.core.ConversationStore
 import com.nezyops.echo.core.MemoryStore
 import com.nezyops.echo.core.ProviderSettings
+import com.nezyops.echo.core.AndroidVoiceEngine
+import com.nezyops.echo.core.VoicePhase
+import com.nezyops.echo.core.VoiceSettings
+import androidx.compose.runtime.collectAsState
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.nezyops.echo.ui.EchoColors
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -53,8 +67,16 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
     var showHistory by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var voiceMode by remember { mutableStateOf(false) }
     var coreState by remember { mutableStateOf(CoreState.Idle) }
+    var voicePrefs by remember { mutableStateOf(VoiceSettings.load(ctx)) }
+    var micGranted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) }
+    var partialText by remember { mutableStateOf("") }
+    var voiceSessionActive by remember { mutableStateOf(false) }
+    var showMicRationale by remember { mutableStateOf(false) }
+    val engine = remember { AndroidVoiceEngine(ctx.applicationContext) }
+    val vPhase by engine.phase.collectAsState()
+    val ttsReady by engine.ttsReady.collectAsState()
+    val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(ctx) }
 
     val store = remember { ConversationStore(ctx) }
     fun persist(list: List<Conversation>) {
@@ -63,12 +85,45 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
     }
     fun persistCurrent() { persist(conversations) }
 
+    fun stopVoice() {
+        voiceSessionActive = false
+        engine.stopAll()
+    }
+
+    fun startListeningNow() {
+        if (!voicePrefs.enabled) { error = "Voice is off. Turn it on in Settings > Voice."; return }
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { error = "Speech recognition not available on this device. You can still type messages."; return }
+        engine.setSpeechRate(voicePrefs.speed)
+        engine.setVoiceName(voicePrefs.ttsVoice)
+        voiceSessionActive = true
+        engine.startListening()
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (granted) {
+            engine.setSpeechRate(voicePrefs.speed)
+            engine.setVoiceName(voicePrefs.ttsVoice)
+            voiceSessionActive = true
+            engine.startListening()
+        } else {
+            error = "Microphone permission denied, so voice can't listen yet. Grant it in Android Settings > Apps > ECHO > Permissions, then tap the mic again. You can still type."
+        }
+    }
+
+    fun onMicTapped() {
+        if (!voicePrefs.enabled) { note = "Voice is off. Turn it on in Settings > Voice."; return }
+        if (vPhase == VoicePhase.Listening) { stopVoice(); return }
+        if (thinking) return
+        if (micGranted) startListeningNow() else showMicRationale = true
+    }
+
     val current = conversations.find { it.id == currentId }
     val messages = current?.messages ?: emptyList()
     val stateLabel = when {
         thinking -> "Thinking"
-        coreState == CoreState.Speaking -> "Speaking"
-        coreState == CoreState.Listening -> "Listening"
+        vPhase == VoicePhase.Speaking -> "Speaking"
+        vPhase == VoicePhase.Listening -> "Listening"
         else -> "Idle"
     }
     val providerReady = ProviderSettings.provider(ctx) != null
@@ -93,10 +148,16 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
                     val conv = conversations.find { it.id == convId } ?: return@launch
                     val updated = conv.copy(messages = conv.messages + ChatMessage(UUID.randomUUID().toString(), "assistant", reply))
                     persist(listOf(updated) + conversations.filter { it.id != convId })
-                    coreState = CoreState.Speaking
-                    scope.launch {
-                        delay(1400)
-                        coreState = CoreState.Idle
+                    if (voicePrefs.enabled && voicePrefs.autoSpeak) {
+                        coreState = CoreState.Speaking
+                        engine.speak(reply)
+                    } else {
+                        coreState = CoreState.Speaking
+                        scope.launch {
+                            delay(1400)
+                            if (!thinking) coreState = CoreState.Idle
+                            if (voicePrefs.continuous && voiceSessionActive && micGranted) startListeningNow()
+                        }
                     }
                 },
                 onFailure = { e ->
@@ -107,8 +168,8 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
         }
     }
 
-    fun send() {
-        val msg = text.trim()
+    fun sendMessage(raw: String) {
+        val msg = raw.trim()
         if (msg.isBlank() || thinking) return
         val prov = ProviderSettings.provider(ctx)
         if (prov == null) {
@@ -137,6 +198,8 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
         runAi(convId, updatedConv.messages)
     }
 
+    fun send() { sendMessage(text) }
+
     fun regenerate() {
         if (thinking) return
         val conv = conversations.find { it.id == currentId } ?: return
@@ -157,11 +220,54 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
         showHistory = false
     }
 
+    LaunchedEffect(engine) {
+        engine.setSpeechRate(voicePrefs.speed)
+        engine.setVoiceName(voicePrefs.ttsVoice)
+        launch { engine.partials.collect { partialText = it } }
+        launch { engine.errors.collect { error = it } }
+        launch { engine.results.collect { heard -> if (!thinking) sendMessage(heard) } }
+        launch { engine.utteranceDone.collect { if (voicePrefs.continuous && voiceSessionActive) startListeningNow() } }
+    }
+
+    LaunchedEffect(vPhase) {
+        coreState = when (vPhase) {
+            VoicePhase.Listening -> CoreState.Listening
+            VoicePhase.Speaking -> CoreState.Speaking
+            VoicePhase.Idle -> if (thinking) CoreState.Thinking else CoreState.Idle
+        }
+    }
+
+    DisposableEffect(engine, ctx) {
+        val activity = ctx as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                voicePrefs = VoiceSettings.load(ctx)
+                micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                engine.setSpeechRate(voicePrefs.speed)
+                engine.setVoiceName(voicePrefs.ttsVoice)
+                val sp = ctx.getSharedPreferences("echo_settings", android.content.Context.MODE_PRIVATE)
+                val ts = sp.getLong("wake_triggered_at", 0L)
+                if (ts > 0L) {
+                    sp.edit().putLong("wake_triggered_at", 0L).apply()
+                    if (voicePrefs.wakeEnabled) {
+                        note = "Heard \"" + voicePrefs.wakePhrase + "\" - ECHO is listening."
+                        if (micGranted) startListeningNow() else error = "Microphone permission needed for voice. Tap the mic and allow it, or grant it in Android Settings > Apps > ECHO > Permissions."
+                    }
+                }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            engine.shutdown()
+        }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Column {
                 Text("ECHO", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
-                Text("Personal AI assistant - Stage 2", style = MaterialTheme.typography.labelMedium, color = EchoColors.Muted)
+                Text("Personal AI assistant - Stage 3", style = MaterialTheme.typography.labelMedium, color = EchoColors.Muted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clip(CircleShape).background(Color(0xFF1E2A36)).border(1.dp, EchoColors.Border, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -175,11 +281,8 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
         Card(colors = CardDefaults.cardColors(containerColor = EchoColors.Glass), shape = RoundedCornerShape(22.dp), modifier = Modifier.border(1.dp, EchoColors.Border, RoundedCornerShape(22.dp))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 EchoCore(state = if (thinking) CoreState.Thinking else coreState, reduced = reduced)
-                Text(if (thinking) "Thinking..." else "Good evening, Nezy. I am ECHO - ready when you are.", style = MaterialTheme.typography.titleMedium)
-                Text("Stage 2: live AI, memory and research. Voice arrives in Stage 3.", style = MaterialTheme.typography.bodyMedium, color = EchoColors.Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CoreState.entries.forEach { s -> FilterChip(selected = coreState == s, onClick = { coreState = s }, label = { Text(s.name) }) }
-                }
+                Text(when { thinking -> "Thinking..."; vPhase == VoicePhase.Listening -> "Listening... speak now."; vPhase == VoicePhase.Speaking -> "Speaking..."; else -> "Good evening, Nezy. I am ECHO - ready when you are." }, style = MaterialTheme.typography.titleMedium)
+                Text("Stage 3: tap the mic to talk, replies can be spoken. Wake phrase is a prototype - the mic button always works.", style = MaterialTheme.typography.bodyMedium, color = EchoColors.Muted)
             }
         }
 
@@ -243,7 +346,7 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
                 CircularProgressIndicator(modifier = Modifier.size(22.dp), color = EchoColors.Cyan)
                 Text("Thinking...", color = EchoColors.Muted)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { job?.cancel(); thinking = false; coreState = CoreState.Idle }) { Icon(Icons.Filled.Close, "Stop"); Spacer(Modifier.size(4.dp)); Text("Stop") }
+                TextButton(onClick = { job?.cancel(); thinking = false; stopVoice(); coreState = CoreState.Idle }) { Icon(Icons.Filled.Close, "Stop"); Spacer(Modifier.size(4.dp)); Text("Stop") }
             }
         }
         if (!thinking && messages.any { it.role == "assistant" }) {
@@ -263,13 +366,47 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
             }
         )
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { note = "Voice arrives in Stage 3. Microphone requires permission + the Voice engine (not in Stage 2)." }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Filled.Mic, "Mic"); Spacer(Modifier.size(8.dp)); Text("Voice (Stage 3)")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { onMicTapped() }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Mic, "Mic"); Spacer(Modifier.size(8.dp))
+                    Text(if (vPhase == VoicePhase.Listening) "Stop listening" else "Tap mic to talk")
+                }
+                if (vPhase == VoicePhase.Listening || vPhase == VoicePhase.Speaking) {
+                    OutlinedButton(onClick = { stopVoice() }) { Text("Stop") }
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Voice mode"); Spacer(Modifier.size(8.dp))
-                Switch(checked = voiceMode, onCheckedChange = { if (it) note = "Voice mode arrives in Stage 3." else voiceMode = false })
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Text("Continuous", modifier = Modifier.weight(1f))
+                    Switch(checked = voicePrefs.continuous, onCheckedChange = { on ->
+                        val updated = voicePrefs.copy(continuous = on)
+                        voicePrefs = updated
+                        VoiceSettings.save(ctx, updated)
+                        if (on && !thinking) {
+                            if (micGranted) startListeningNow() else showMicRationale = true
+                        }
+                    })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Text("Auto-speak", modifier = Modifier.weight(1f))
+                    Switch(checked = voicePrefs.autoSpeak, onCheckedChange = { on ->
+                        val updated = voicePrefs.copy(autoSpeak = on)
+                        voicePrefs = updated
+                        VoiceSettings.save(ctx, updated)
+                        if (!on) engine.stopSpeaking()
+                    })
+                }
+            }
+            if (partialText.isNotBlank()) Text("Hearing: " + partialText, color = EchoColors.IceDim)
+            when {
+                !voicePrefs.enabled -> Text("Voice is off. Turn it on in Settings > Voice.", color = EchoColors.Muted)
+                !recognizerAvailable -> Text("Speech recognition not available on this device - you can still type messages.", color = EchoColors.Muted)
+                !micGranted -> Text("Microphone permission not granted yet - tap the mic to allow it.", color = EchoColors.Muted)
+                !ttsReady -> Text("Text-to-speech is not ready yet (or not available on this device). Listening still works.", color = EchoColors.Muted)
+            }
+            if (voicePrefs.wakeEnabled) {
+                Text("Wake prototype on for \"" + voicePrefs.wakePhrase + "\" - listening in short bursts with a persistent notification. Prototype only; the mic above always works.", color = EchoColors.Muted)
             }
         }
 
@@ -302,6 +439,21 @@ fun HomeScreen(reduced: Boolean, onOpenSettings: () -> Unit, onOpenExplore: () -
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showMicRationale) {
+        AlertDialog(
+            onDismissRequest = { showMicRationale = false },
+            title = { Text("Allow microphone?") },
+            text = { Text("ECHO uses the microphone only when you tap the mic, or while the wake-phrase prototype is ON in Settings. Audio is handled by Android's speech service, and the recognized text is sent to the AI provider you configured in Settings when you send it. Nothing is recorded silently, and no audio is saved by ECHO. You can turn this off anytime in Android Settings > Apps > ECHO > Permissions.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showMicRationale = false
+                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { showMicRationale = false }) { Text("Not now") } }
         )
     }
 }
